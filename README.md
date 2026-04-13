@@ -62,3 +62,8 @@ Relavant for:
 - Medical AI
 - Clinical data science
 - Real-world decision systems
+
+This project is intended as a research-oriented portfolio piece demonstrating:
+- Analytical rigor
+- Bias awareness
+- Interdisciplinary thinking (AI + healthcare)
