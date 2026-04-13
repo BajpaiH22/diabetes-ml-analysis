@@ -1,0 +1,553 @@
+---
+title: "Does Obesity Fully Explain Type 2 Diabetes?"
+subtitle: "A Data-Driven Investigation"
+author: "Harshita Bajpai"
+date: today
+format:
+  revealjs:
+    theme: simple
+    slide-number: true
+    progress: true
+    transition: slide
+    highlight-style: github
+    fig-width: 9
+    fig-height: 5.5
+    embed-resources: true
+    footer: "Obesity & Diabetes — Data Analysis"
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      fig.align = "center", dpi = 150)
+
+library(ggplot2)
+library(dplyr)
+library(tidyr)
+library(corrplot)
+library(cluster)
+library(scales)
+library(readr)
+
+pal <- c(
+  "Non-Diabetic"               = "#66c2a5",
+  "Diabetic (Non-Gestational)" = "#fc8d62",
+  "Diabetic (Gestational)"     = "#8da0cb"
+)
+pal_line <- c(
+  "Non-Diabetic"               = "#2ca089",
+  "Diabetic (Non-Gestational)" = "#e05a30",
+  "Diabetic (Gestational)"     = "#5a6eb0"
+)
+
+theme_pres <- function() {
+  theme_minimal(base_size = 14) +
+    theme(
+      plot.title       = element_text(face = "bold", size = 15),
+      plot.subtitle    = element_text(size = 10.5, colour = "grey40"),
+      plot.caption     = element_text(size = 8, colour = "grey55", hjust = 0),
+      legend.position  = "bottom",
+      legend.title     = element_blank(),
+      panel.grid.minor = element_blank()
+    )
+}
+
+n_labels <- function(data, grp_col, val_col) {
+  data |>
+    group_by(across(all_of(grp_col))) |>
+    summarise(
+      y_pos = quantile(.data[[val_col]], 0.75, na.rm = TRUE) +
+              1.5 * IQR(.data[[val_col]], na.rm = TRUE) + 1,
+      label = paste0("n = ", n()),
+      .groups = "drop"
+    )
+}
+
+diabetes_data <- read_csv("~/Documents/Documents - harshita’s MacBook Air/BFH/sem 2/DT2/LC2/assignment DT2 LC2/diabetes_data.csv") |>
+  mutate(
+    Patient_Type = case_when(
+      Diabetes_Status == "Negative"                                  ~ "Non-Diabetic",
+      Diabetes_Status == "Positive" & Gestational_Diabetes == "Yes" ~ "Diabetic (Gestational)",
+      Diabetes_Status == "Positive" & Gestational_Diabetes == "No"  ~ "Diabetic (Non-Gestational)"
+    ),
+    Patient_Type = factor(Patient_Type,
+                          levels = c("Non-Diabetic",
+                                     "Diabetic (Non-Gestational)",
+                                     "Diabetic (Gestational)")),
+    BMI_Category = case_when(
+      BMI < 18.5 ~ "Underweight",
+      BMI < 25.0 ~ "Healthy Weight",
+      BMI < 30.0 ~ "Overweight",
+      TRUE       ~ "Obese"
+    ),
+    BMI_Category = factor(BMI_Category,
+                          levels = c("Underweight","Healthy Weight",
+                                     "Overweight","Obese")),
+    Group            = Diabetes_Status,
+    HbA1c_Diabetic   = HbA1c >= 6.5,
+    FBG_Diabetic     = Fasting_Blood_Glucose >= 126,
+    HOMA_Resistant   = HOMA_IR > 2.9,
+    TG_High          = Triglyceride_Levels >= 150
+  )
+
+# Pre-compute key figures used inline
+ng_diab       <- diabetes_data |> filter(Patient_Type == "Diabetic (Non-Gestational)")
+pct_non_obese <- round(mean(ng_diab$BMI < 30) * 100, 1)
+pct_healthy   <- round(mean(ng_diab$BMI < 25) * 100, 1)
+n_ng_diab     <- nrow(ng_diab)
+non_obese_diab <- diabetes_data |>
+  filter(Patient_Type == "Diabetic (Non-Gestational)", BMI < 30)
+```
+
+## The Claim {background-color="#1a1a2e"}
+
+::: r-fit-text
+**"You must be overweight or obese\
+to have Type 2 diabetes."**
+:::
+
+::: fragment
+> *Pervasive. Clinically harmful. What does the data actually show?*
+:::
+
+------------------------------------------------------------------------
+
+## Why This Matters
+
+::::: columns
+::: {.column width="50%"}
+**Real clinical consequences:**
+
+-   Lean patients go unscreened
+-   Diagnosis is delayed
+-   False safety for those with normal BMI but high visceral fat
+-   Misses PCOS, genetic, and lifestyle pathways
+:::
+
+::: {.column width="50%"}
+**What this analysis does:**
+
+-   3,000 patient records examined
+-   3 patient groups used throughout
+-   Every finding states its assumption
+-   No causal claims from cross-sectional data
+:::
+:::::
+
+------------------------------------------------------------------------
+
+## The 3 Group framework
+
+**Why three groups, not two?**
+
+```{r three-group-table , echo=FALSE}
+diabetes_data |>
+  dplyr::count(Patient_Type) |>
+  mutate(
+    Pct = round(100 * n / nrow(diabetes_data), 1),
+    `BMI/WC Valid?` = c("Yes", "Yes", "No, may include pregnancy weight"),
+    `BMI=30 Applicable?` = c("Yes", "Yes", "No, should use pre-pregnancy BMI")
+  ) |>
+  knitr::kable(col.names = c("Patient Type","N","% Total",
+                              "BMI/WC valid metric?",
+                              "BMI=30 threshold applies?"))
+```
+
+::: callout-warning
+**51.4% of diabetic patients are gestational.** Standard BMI = 30 threshold does NOT apply. Pre-pregnancy BMI is unavailable in this dataset.
+:::
+
+------------------------------------------------------------------------
+
+## Why gestational patients cannot be compared on BMI/WC
+
+::::: columns
+::: {.column width="50%"}
+**For non-pregnant adults:**
+
+-   WC = valid proxy for visceral fat
+-   BMI = valid proxy for adiposity
+-   Elevated WC (\>88 cm women, \>102 cm men) is independently associated with insulin resistance
+-   BMI = 30 threshold is WHO-calibrated for this group
+:::
+
+::: {.column width="50%"}
+**For pregnant patients:**
+
+-   WC includes uterine + fetal growth
+-   BMI includes fetal weight + amniotic fluid
+-   Clinical reference = **pre-pregnancy BMI** (absent here)
+-   Gestational age (trimester) also absent
+-   *Same measurement, different biology*
+:::
+:::::
+
+::: callout-note
+Correct approach: **separate, not exclude.** Show gestational patients as their own group for transparency; exclude them from obesity-as-cause arguments.
+:::
+
+------------------------------------------------------------------------
+
+## Finding 1 : The Headline Number
+
+::: r-fit-text
+**`r pct_non_obese`%**
+:::
+
+::: fragment
+of non-gestational diabetics have **BMI \< 30**\
+(not obese by WHO definition)
+:::
+
+::: fragment
+And **`r pct_healthy`%** have BMI \< 25\
+(**healthy weight** — yet diabetic)
+:::
+
+::: fragment
+*Assumption: all 856 gestational patients excluded (most conservative lens)*
+:::
+
+------------------------------------------------------------------------
+
+## Finding 2: Waist circumference: Naive View (Confounded)
+
+```{r slide-plot1, fig.height=5, echo=FALSE}
+n1 <- n_labels(diabetes_data, "Group", "Waist_Circumference")
+
+ggplot(diabetes_data,
+       aes(x = Group, y = Waist_Circumference, fill = Group)) +
+  geom_boxplot(alpha = 0.7, outlier.colour = "grey40", outlier.size = 0.8) +
+  geom_text(data = n1, aes(x = Group, y = y_pos, label = label),
+            inherit.aes = FALSE, size = 3.5) +
+  scale_fill_manual(values = c("Negative" = "#66c2a5",
+                               "Positive" = "#fc8d62")) +
+  labs(
+    title    = "WC: Diabetic vs Non-Diabetic — Naive View",
+    subtitle = "Gestational cases NOT separated. Looks like diabetics have much higher WC.\nBut is this the full picture?",
+    x = "Diabetes Status", y = "Waist Circumference (cm)"
+  ) +
+  theme_pres() +
+  theme(legend.position = "none")
+```
+
+------------------------------------------------------------------------
+
+## Finding 2: Waist Circumference: Corrected View (Three Groups)
+
+```{r slide-plot2, fig.height=5 , echo=FALSE}
+n2 <- n_labels(diabetes_data, "Patient_Type", "Waist_Circumference")
+
+ggplot(diabetes_data,
+       aes(x = Patient_Type, y = Waist_Circumference, fill = Patient_Type)) +
+  geom_boxplot(alpha = 0.7, outlier.colour = "grey50", outlier.size = 0.8) +
+  geom_text(data = n2, aes(x = Patient_Type, y = y_pos, label = label),
+            inherit.aes = FALSE, size = 3.2) +
+  scale_fill_manual(values = pal) +
+  labs(
+    title    = "Waist circumference by Patient Type — Corrected View",
+    subtitle = paste0("Observation: both diabetic groups have similar, elevated WC vs non-diabetics\n",
+                      "Limitation: for gestational patients, WC includes pregnancy expansion — not pure visceral fat"),
+    x = NULL, y = "Waist Circumference (cm)"
+  ) +
+  theme_pres()
+```
+
+------------------------------------------------------------------------
+
+## Finding 3: BMI Distribution
+
+```{r slide-plot3, fig.height=5.2 , echo=FALSE}
+ggplot(diabetes_data,
+       aes(x = BMI, fill = Patient_Type, colour = Patient_Type)) +
+  geom_density(alpha = 0.35, linewidth = 0.8) +
+  geom_vline(xintercept = 30, linetype = "dashed",
+             colour = "grey25", linewidth = 1) +
+  annotate("text", x = 30.5, y = 0.062,
+           label = "BMI=30 (Obesity)\nNon-pregnant only",
+           hjust = 0, size = 2.9, colour = "grey30") +
+  annotate("rect", xmin = 8, xmax = 25, ymin = 0, ymax = Inf,
+           alpha = 0.04, fill = "green") +
+  annotate("text", x = 16.5, y = 0.055,
+           label = "Healthy\nWeight\n(< 25)", hjust = 0,
+           size = 2.8, colour = "#2ca089") +
+  scale_fill_manual(values = pal, name = NULL) +
+  scale_colour_manual(values = pal_line, name = NULL) +
+  labs(
+    title    = "BMI Distribution by Patient Type",
+    subtitle = "Valid comparison: orange vs green only\nBlue (gestational): BMI = 30 threshold does NOT apply — pregnancy weight included",
+    x = "BMI (kg/m²)", y = "Density"
+  ) +
+  theme_pres()
+```
+
+------------------------------------------------------------------------
+
+## Finding 4: BMI Category Breakdown
+
+```{r slide-plot4, fig.height=5 , echo=FALSE}
+bmi_bar_data <- diabetes_data |>
+  filter(Patient_Type != "Diabetic (Gestational)") |>
+  group_by(Patient_Type, BMI_Category) |>
+  summarise(n = n(), .groups = "drop") |>
+  group_by(Patient_Type) |>
+  mutate(pct = n / sum(n) * 100)
+
+bmi_colours <- c("Underweight"    = "#a1d99b",
+                 "Healthy Weight" = "#41ab5d",
+                 "Overweight"     = "#fd8d3c",
+                 "Obese"          = "#d94801")
+
+ggplot(bmi_bar_data,
+       aes(x = Patient_Type, y = pct, fill = BMI_Category)) +
+  geom_bar(stat = "identity", width = 0.55) +
+  geom_text(aes(label = ifelse(pct > 3, paste0(round(pct,1),"%"), "")),
+            position = position_stack(vjust = 0.5),
+            size = 3.8, colour = "white", fontface = "bold") +
+  scale_fill_manual(values = bmi_colours) +
+  labs(title = "BMI Category Distribution — Non-Gestational Patients Only",
+       subtitle = paste0(pct_non_obese,
+                         "% of non-gestational diabetics are NOT obese (BMI < 30)"),
+       x = NULL, y = "Percentage (%)", fill = "BMI Category") +
+  theme_pres() +
+  theme(legend.position = "right")
+```
+
+------------------------------------------------------------------------
+
+## The Most Important Finding
+
+```{r slide-plot5, fig.height=5 , echo=FALSE}
+obesity_data <- diabetes_data |>
+  group_by(Patient_Type, Obesity) |>
+  summarise(n = n(), .groups = "drop") |>
+  group_by(Patient_Type) |>
+  mutate(pct = round(n / sum(n) * 100, 1), total_n = sum(n))
+
+ggplot(obesity_data |> filter(Obesity == "Yes"),
+       aes(x = Patient_Type, y = pct, fill = Patient_Type)) +
+  geom_bar(stat = "identity", width = 0.5, alpha = 0.85) +
+  geom_text(aes(label = paste0(pct, "%\n(n=", n, "/", total_n, ")")),
+            vjust = -0.3, size = 4, fontface = "bold") +
+  scale_fill_manual(values = pal) +
+  scale_y_continuous(limits = c(0, 70), labels = label_percent(scale = 1)) +
+  labs(title = "Obesity Prevalence (BMI ≥ 30) by Patient Type",
+       subtitle = "~48% of NON-DIABETIC patients are also obese\nIf obesity caused diabetes directly, this should be near zero",
+       x = NULL, y = "% with Obesity") +
+  theme_pres() +
+  theme(legend.position = "none")
+```
+
+::: callout-important
+**Obesity is associated with diabetes. It does not determine it. Gestationaly diabetic patient markers(BMI, Waist circumference, etc.) are not comparable to non-pregnant diabetic patients.**
+:::
+
+------------------------------------------------------------------------
+
+## Cluster Analysis: No threshold cleanly separates the groups but an overlap is seen in gestational and non gestational diabetic patients.
+
+```{r slide-plot6, fig.height=5, echo=FALSE}
+set.seed(42)
+
+# ---- Data prep (include ALL patient types) ----
+cluster_data <- diabetes_data |>
+  select(BMI, Waist_Circumference, Patient_Type) |>
+  na.omit()
+
+# ---- K-means clustering ----
+scaled_features <- scale(cluster_data[, c("BMI", "Waist_Circumference")])
+km <- kmeans(scaled_features, centers = 3, nstart = 25)
+
+cluster_data$Cluster <- factor(paste0("Cluster ", km$cluster))
+
+# ---- Cluster profiling ----
+cluster_profiles <- cluster_data |>
+  group_by(Cluster) |>
+  summarise(
+    mean_BMI = mean(BMI),
+    mean_WC  = mean(Waist_Circumference),
+    .groups  = "drop"
+  ) |>
+  arrange(mean_BMI) |>
+  mutate(
+    Cluster_Label = c("Low Adiposity",
+                      "Mid Adiposity",
+                      "High Adiposity")
+  )
+
+# ---- Join labels ----
+cluster_data <- cluster_data |>
+  left_join(cluster_profiles |>
+              select(Cluster, Cluster_Label),
+            by = "Cluster") |>
+  mutate(
+    Cluster_Label = factor(
+      Cluster_Label,
+      levels = c("Low Adiposity",
+                 "Mid Adiposity",
+                 "High Adiposity")
+    )
+  )
+
+# ---- Plot ----
+ggplot(cluster_data,
+       aes(x = BMI,
+           y = Waist_Circumference,
+           colour = Patient_Type,
+           shape = Cluster_Label)) +
+
+  geom_point(alpha = 0.45, size = 1.8) +
+
+  # 75% confidence ellipses per patient type
+  stat_ellipse(aes(group = Patient_Type),
+               level = 0.75,
+               linetype = "solid",
+               linewidth = 0.8) +
+
+  geom_vline(xintercept = 30,
+             linetype = "dashed",
+             colour = "grey30",
+             linewidth = 0.8) +
+
+  scale_colour_manual(values = c(
+    "Non-Diabetic"               = "#2ca089",
+    "Diabetic (Non-Gestational)" = "#e05a30",
+    "Diabetic (Gestational)"     = "#f1c40f"
+  )) +
+
+  scale_shape_manual(values = c(16, 17, 15)) +
+
+  labs(
+    title = "K-Means Clusters: BMI vs Waist Circumference",
+    subtitle = "Including gestational diabetes with 75% confidence ellipses\nOverlap across clusters shows no clear separation",
+    x = "BMI (kg/m²)",
+    y = "Waist Circumference (cm)",
+    colour = "Patient Type",
+    shape = "Adiposity Cluster"
+  ) +
+
+  theme_pres() +
+
+  guides(
+    colour = guide_legend(override.aes = list(size = 3, alpha = 1)),
+    shape  = guide_legend(override.aes = list(size = 3, alpha = 1))
+  )
+```
+
+------------------------------------------------------------------------
+
+## Alternative Pathways: Non-Obese Diabetics
+
+```{r slide-plot7, fig.height=5, echo=FALSE}
+risk_summary <- data.frame(
+  Risk_Factor = c("Family History", "Hypertension", "PCOS",
+                  "Physical Inactivity", "Sleep Apnoea", "Smoking"),
+  Prevalence  = c(
+    mean(non_obese_diab$Family_History_of_Diabetes=="Yes")*100,
+    mean(non_obese_diab$Hypertension=="Yes")*100,
+    mean(non_obese_diab$PCOS=="Yes")*100,
+    mean(non_obese_diab$Physical_Activity=="No")*100,
+    mean(non_obese_diab$Sleep_Apnea=="Yes")*100,
+    mean(non_obese_diab$Smoking=="Yes")*100
+  )
+)
+
+ggplot(risk_summary,
+       aes(x = reorder(Risk_Factor, Prevalence), y = Prevalence,
+           fill = Prevalence)) +
+  geom_bar(stat = "identity", width = 0.6) +
+  geom_text(aes(label = paste0(round(Prevalence,1),"%")),
+            hjust = -0.15, size = 4.2, fontface = "bold") +
+  scale_fill_gradient(low = "#fee08b", high = "#d73027") +
+  coord_flip() +
+  scale_y_continuous(limits = c(0, 70)) +
+  labs(title = "Risk Factors Among Non-Obese Diabetics (BMI < 30)",
+       subtitle = paste0("n = ", nrow(non_obese_diab),
+                         " non-gestational diabetics with BMI < 30\n",
+                         "Observations only — associations, not causal claims"),
+       x = NULL, y = "Prevalence (%)") +
+  theme_pres() +
+  theme(legend.position = "none")
+```
+
+------------------------------------------------------------------------
+
+## Why BMI = 30 as the Threshold?
+
+::: incremental
+-   **Not** an arbitrary round number
+-   **Is** the WHO/CDC, validated inflection point for non-pregnant adult cohorts.
+-   Standard categories: Underweight (\<18.5), Healthy (18.5–24.9), Overweight (25–29.9), **Obese (≥30)**
+-   **Not valid for pregnant women**: gestational assessments require pre-pregnancy BMI
+-   **Not universally valid for Asian populations**: WHO recommends ≥27.5 for South Asian and East Asian individuals
+-   **Not a binary risk switch**: metabolic risk rises continuously with BMI; 29.9 is not "safe"
+:::
+
+------------------------------------------------------------------------
+
+## Dataset Strengths & Limitations
+
+::::: columns
+::: {.column width="50%"}
+**Strengths**
+
+-   3,000 records show adequate statistical power
+-   Gestational flag enables the critical three-group separation
+-   Rich multivariate data: HbA1c, HOMA-IR, lifestyle, comorbidities
+-   Matches clinical variable list from reference guidelines
+:::
+
+::: {.column width="50%"}
+**Limitations**
+
+-   Synthetic / Kaggle origin — uniform distributions
+-   No pre-pregnancy BMI or gestational age
+-   No ethnicity data
+-   Gestational prevalence \~51% (unrealistically high vs real \~7–10%)
+-   Cross-sectional , we see no causal direction can be established.
+:::
+:::::
+
+------------------------------------------------------------------------
+
+## Key Takeaways
+
+::: incremental
+1.  **`r pct_non_obese`%** of non-gestational diabetics are not obese (BMI \< 30)
+2.  **\~48% of non-diabetics are also obese** — obesity alone does not determine diabetes
+3.  Gestational patients inflate biological markets and their associations when not separated.
+4.  **BMI and WC are poor individual predictors**: risk amplifiers, not diagnostic tests.
+5.  Multiple measurable alternative pathways: family history, PCOS, physical inactivity, hypertension.
+6.  The BMI = 30 threshold is biologically calibrated for non-pregnant, non-Asian adults only
+:::
+
+------------------------------------------------------------------------
+
+## Conclusion {background-color="#1a1a2e"}
+
+::: r-fit-text
+**Obesity is a risk amplifier.\
+It is not a prerequisite.**
+:::
+
+::: fragment
+The scale does not tell the whole story.\
+The data confirms it.
+:::
+
+::: fragment
+*Screen early. Screen broadly. Look beyond the BMI.*
+:::
+
+------------------------------------------------------------------------
+
+## References
+
+-   Carnethon et al. (2012). *JAMA*, 308(6), 581–590.
+-   Colditz et al. (1995). *Annals of Internal Medicine*, 122(7), 481–486.
+-   WHO Expert Consultation (2004). *The Lancet*, 363(9403), 157–163.
+-   American Diabetes Association (2023). *Diabetes Care*, 46(Suppl. 1).
+-   Dataset: Kaggle Diabetes Dataset, 3,000 patient records (synthetic).
